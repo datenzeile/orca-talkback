@@ -76,7 +76,14 @@ def test_the_request_asks_for_a_short_spoken_summary_of_the_reply():
     assert request["max_tokens"] <= 300
     assert request["messages"][0]["role"] == "system"
     assert "one to three" in request["messages"][0]["content"]
-    assert request["messages"][1] == {"role": "user", "content": "The full reply."}
+    assert request["messages"][1]["role"] == "user"
+
+
+def test_the_reply_is_quoted_so_the_model_retells_it_instead_of_answering_it():
+    user_message = summary_request("I fixed the login form.", model="m")["messages"][1]["content"]
+    assert "<reply>\nI fixed the login form.\n</reply>" in user_message
+    assert "as the agent" in user_message
+    assert user_message.index("</reply>") < user_message.index("as the agent")
 
 
 def test_extra_fields_are_merged_into_the_request():

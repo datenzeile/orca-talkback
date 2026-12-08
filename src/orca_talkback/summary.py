@@ -30,6 +30,12 @@ SYSTEM_PROMPT = (
     "Answer with one to three short conversational sentences: what was done or found, and any question "
     "for the user. Make the first sentence short. No markdown, code, file paths, URLs or lists."
 )
+# Why: without thinking, a model tends to answer a bare reply as if it were a question to it, so the reply
+# is quoted and the task restated after it.
+SPEAK_AS_AGENT = (
+    "Say this reply out loud as the agent who wrote it, in one to three short sentences. "
+    "Retell it; do not answer it or comment on it."
+)
 
 
 class SummaryError(Exception):
@@ -50,7 +56,10 @@ def summary_request(reply: str, model: str, extra_body: dict | None = None) -> d
         "model": model,
         "stream": True,
         "max_tokens": SUMMARY_MAX_TOKENS,
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": reply}],
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f"<reply>\n{reply}\n</reply>\n\n{SPEAK_AS_AGENT}"},
+        ],
     }
     request.update(extra_body or {})
     return request
