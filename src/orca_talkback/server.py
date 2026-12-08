@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from orca_talkback.focus_memory import FocusMemory
 from orca_talkback.rules import Action, FocusRules, Speak, Stop, is_agent_message
 
 # How long after the hook reports your prompt the agent may start working and still count as prompted.
@@ -35,9 +36,18 @@ class VoiceDaemon:
         clock: Callable[[], float] = time.monotonic,
         summarize: Callable[[str], Iterable[str]] | None = None,
         start_thread: Callable[[Callable[[], None]], None] = start_daemon_thread,
+        focus_memory: FocusMemory | None = None,
     ) -> None:
         self._rules = rules
         self._clock = clock
+        # The workspace on screen survives a restart, so replies speak before you next switch workspace.
+        self._focus_memory = focus_memory
+        self._focus_name: str | None = None
+        restored = focus_memory.load() if focus_memory is not None else None
+        if restored is not None:
+            self._rules.on_focus(restored[0], now=clock())
+            self._focus_name = restored[1]
+            log(f"[focus] restored {restored[1]!r} from before the restart")
         # On-demand summaries: off unless a summarizer is configured. The pane whose reply was last
         # spoken or held is the one a summary is about.
         self._summarize = summarize
@@ -62,6 +72,8 @@ class VoiceDaemon:
         self._to_sentences = to_sentences
         self._log = log
         self._lock = threading.Lock()
+        # Wall-clock start time, reported by /health so a client can tell the daemon restarted.
+        self.started_at = time.time()
 
     @property
     def is_playing(self) -> bool:
@@ -77,7 +89,18 @@ class VoiceDaemon:
             action = self._rules.on_focus(context.get("workspaceId"), now=self._clock())
             if action is not None:
                 self._log(f"[focus] {context.get('displayName')!r} -> {describe_action(action)}")
+                self._focus_name = context.get("displayName")
+                self.remember_focus()
             self._apply(action)
+
+    def remember_focus(self) -> None:
+        """Save the workspace on screen; called on every change and once more at shutdown."""
+        if self._focus_memory is None:
+            return
+        try:
+            self._focus_memory.save(self._rules.focused_workspace_id, self._focus_name)
+        except OSError as error:
+            self._log(f"[focus] could not remember the workspace: {error}")
 
     def handle_status(self, payload: dict) -> None:
         pane_key = payload.get("paneKey")
@@ -281,7 +304,7 @@ def make_server(
         def do_GET(self) -> None:
             url = urlparse(self.path)
             if url.path == "/health":
-                self._respond(200, {"ok": True, "playing": daemon.is_playing})
+                self._respond(200, {"ok": True, "playing": daemon.is_playing, "startedAt": daemon.started_at})
             elif url.path == "/voice-mode":
                 session_id = parse_qs(url.query).get("session", [""])[0]
                 self._respond(200, {"voice": daemon.voice_mode(session_id)})

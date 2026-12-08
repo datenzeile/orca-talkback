@@ -130,7 +130,19 @@ def test_http_unknown_path_is_404(server_url):
 def test_http_health(server_url):
     base_url, _ = server_url
     with urllib.request.urlopen(f"{base_url}/health", timeout=5) as response:
-        assert json.loads(response.read()) == {"ok": True, "playing": False}
+        health = json.loads(response.read())
+    assert health["ok"] is True
+    assert health["playing"] is False
+
+
+def test_http_health_says_when_the_daemon_started_so_clients_notice_a_restart(server_url):
+    base_url, _ = server_url
+    started = []
+    for _ in range(2):
+        with urllib.request.urlopen(f"{base_url}/health", timeout=5) as response:
+            started.append(json.loads(response.read())["startedAt"])
+    assert isinstance(started[0], float)
+    assert started[0] == started[1]
 
 
 def test_decisions_are_logged():

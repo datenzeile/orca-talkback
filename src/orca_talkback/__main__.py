@@ -19,6 +19,7 @@ from orca_talkback.audio import (
     make_aec_processor,
     make_speech_probability,
 )
+from orca_talkback.focus_memory import FocusMemory
 from orca_talkback.replies import last_assistant_message
 from orca_talkback.rules import FocusRules
 from orca_talkback.server import VoiceDaemon, make_server
@@ -191,6 +192,7 @@ def main(argv: list[str] | None = None) -> None:
         log=log, verbose=args.verbose,
         orca_visible_check=None if args.speak_when_hidden else orca_is_visible,
         summarize=summarize,
+        focus_memory=FocusMemory(model_cache_dir() / "focus.json"),
     )
     if not args.speak_when_hidden:
         log("[speak] only while an Orca window is visible on a screen (--speak-when-hidden to change)")
@@ -204,6 +206,7 @@ def main(argv: list[str] | None = None) -> None:
         pass
     finally:
         speaker.stop("shutting down")
+        daemon.remember_focus()
         server.server_close()
 
 
