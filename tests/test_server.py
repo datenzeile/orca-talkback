@@ -579,3 +579,30 @@ def test_http_summarize_answers_with_the_outcome():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_client_that_stopped_waiting_is_not_logged_as_an_error(capsys):
+    daemon, _ = make_daemon({})
+    server = make_server(daemon, port=0)
+    try:
+        for gone in (BrokenPipeError(32, "Broken pipe"), ConnectionResetError(54, "Connection reset by peer")):
+            try:
+                raise gone
+            except OSError:
+                server.handle_error(None, ("127.0.0.1", 50000))
+    finally:
+        server.server_close()
+    assert capsys.readouterr().err == ""
+
+
+def test_other_request_errors_are_still_reported(capsys):
+    daemon, _ = make_daemon({})
+    server = make_server(daemon, port=0)
+    try:
+        try:
+            raise RuntimeError("something else broke")
+        except RuntimeError:
+            server.handle_error(None, ("127.0.0.1", 50000))
+    finally:
+        server.server_close()
+    assert "RuntimeError: something else broke" in capsys.readouterr().err

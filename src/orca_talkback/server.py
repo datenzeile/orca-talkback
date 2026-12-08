@@ -1,6 +1,7 @@
 """Localhost HTTP endpoints the Orca plugin posts to, wired to the rules and the speaker."""
 
 import json
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -283,6 +284,15 @@ def describe_action(action: Action) -> str:
 MAX_BODY_BYTES = 1_000_000
 
 
+class TalkbackServer(ThreadingHTTPServer):
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # Why: a reply that starts speaking can take the caller longer to answer than it waits (the plugin
+        # gives up after 3 s); the request was handled, so a client that left is not an error.
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def make_server(
     daemon: VoiceDaemon,
     host: str = "127.0.0.1",
@@ -348,4 +358,4 @@ def make_server(
         def log_message(self, format: str, *args: Any) -> None:
             pass
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return TalkbackServer((host, port), Handler)
