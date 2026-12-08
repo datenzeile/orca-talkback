@@ -58,7 +58,7 @@ def extract_spoken_line(reply: str) -> str | None:
     return matches[-1] if matches else None
 
 
-def strip_for_speech(text: str) -> str:
+def strip_for_speech(text: str, max_chars: int = MAX_FALLBACK_CHARS) -> str:
     """Make a reply speakable when the agent wrote no spoken line: drop code, tables, links and markdown."""
     text = re.sub(r"<!--.*?-->", " ", text, flags=re.DOTALL)
     text = MARKDOWN_COMMENT.sub(" ", text)
@@ -72,8 +72,8 @@ def strip_for_speech(text: str) -> str:
     text = re.sub(r"[*_>#]", "", text)
     text = re.sub(r"\s+([.,!?])", r"\1", text)
     text = re.sub(r"\s+", " ", text).strip()
-    if len(text) > MAX_FALLBACK_CHARS:
-        cut = text[:MAX_FALLBACK_CHARS]
+    if len(text) > max_chars:
+        cut = text[:max_chars]
         boundary = cut.rfind(". ")
         text = cut[: boundary + 1] if boundary > 0 else cut
     return text

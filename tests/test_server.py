@@ -26,7 +26,7 @@ class FakeSpeaker:
 
 
 def make_daemon(messages: dict[str, str] | None = None, lookup_message=None, verbose: bool = False,
-                orca_visible_check=None):
+                orca_visible_check=None, summarize=None):
     speaker = FakeSpeaker()
     log_lines: list[str] = []
     daemon = VoiceDaemon(
@@ -36,6 +36,8 @@ def make_daemon(messages: dict[str, str] | None = None, lookup_message=None, ver
         log=log_lines.append,
         verbose=verbose,
         orca_visible_check=orca_visible_check,
+        summarize=summarize,
+        start_thread=lambda work: work(),
     )
     daemon.log_lines = log_lines
     return daemon, speaker
@@ -465,3 +467,103 @@ def test_arriving_at_a_workspace_speaks_the_reply_you_missed():
     assert speaker.spoken == []
     daemon.handle_focus(focus_payload(FOCUSED))
     assert speaker.spoken == [["spoken: The RFC review is done."]]
+
+
+def summarize_by_prefix(reply):
+    return [f"summary of {reply}"]
+
+
+def test_summaries_are_off_without_a_summarizer():
+    daemon, speaker = make_daemon({"pane-a": "Long reply."})
+    daemon.handle_focus(focus_payload(FOCUSED))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "working"))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "done"))
+    assert daemon.handle_summarize({}) == {"ok": False, "reason": "summaries are off"}
+    assert speaker.spoken == [["spoken: Long reply."]]
+
+
+def test_nothing_to_summarize_before_a_reply_was_spoken():
+    daemon, speaker = make_daemon({"pane-a": "Long reply."}, summarize=summarize_by_prefix)
+    assert daemon.handle_summarize({}) == {"ok": False, "reason": "nothing to summarize yet"}
+    assert speaker.spoken == []
+
+
+def test_the_reply_just_read_is_summarized_instead():
+    daemon, speaker = make_daemon({"pane-a": "Long reply."}, summarize=summarize_by_prefix)
+    daemon.handle_focus(focus_payload(FOCUSED))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "working"))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "done"))
+    assert daemon.handle_summarize({}) == {"ok": True}
+    assert speaker.stops[-1] == "summary requested"
+    assert speaker.spoken[-1] == ["summary of Long reply."]
+    assert "[summary] pane-a" in daemon.log_lines
+    assert "[say] summary of Long reply." in daemon.log_lines
+
+
+def test_a_held_reply_is_summarized_and_not_played_again_later():
+    orca_visible = [False]
+    daemon, speaker = make_daemon(
+        {"pane-a": "Long reply."}, summarize=summarize_by_prefix, orca_visible_check=lambda: orca_visible[0],
+    )
+    daemon.handle_focus(focus_payload(FOCUSED))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "working"))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "done"))
+    assert daemon.handle_summarize({}) == {"ok": True}
+    orca_visible[0] = True
+    daemon.enforce_orca_visible()
+    assert speaker.spoken == [["summary of Long reply."]]
+
+
+def test_a_summary_that_fails_before_its_first_sentence_says_so():
+    def failing(reply):
+        raise RuntimeError("endpoint down")
+        yield  # pragma: no cover - makes this a generator, like the real summarizer
+
+    daemon, speaker = make_daemon({"pane-a": "Long reply."}, summarize=failing)
+    daemon.handle_focus(focus_payload(FOCUSED))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "working"))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "done"))
+    daemon.handle_summarize({})
+    assert speaker.spoken[-1] == ["No summary right now."]
+    assert any(line.startswith("[summary] failed: ") for line in daemon.log_lines)
+
+
+def test_a_summary_that_fails_halfway_keeps_what_it_said():
+    def halfway(reply):
+        yield "The first part arrived."
+        raise RuntimeError("connection dropped")
+
+    daemon, speaker = make_daemon({"pane-a": "Long reply."}, summarize=halfway)
+    daemon.handle_focus(focus_payload(FOCUSED))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "working"))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "done"))
+    daemon.handle_summarize({})
+    assert speaker.spoken[-1] == ["The first part arrived."]
+
+
+def test_a_reply_that_is_gone_is_not_summarized():
+    messages = {"pane-a": "Long reply."}
+    daemon, speaker = make_daemon(messages, summarize=summarize_by_prefix)
+    daemon.handle_focus(focus_payload(FOCUSED))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "working"))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "done"))
+    messages["pane-a"] = ""
+    daemon.handle_summarize({})
+    assert speaker.spoken == [["spoken: Long reply."]]
+    assert "[summary] no message for pane-a" in daemon.log_lines
+
+
+def test_http_summarize_answers_with_the_outcome():
+    daemon, _ = make_daemon({}, summarize=summarize_by_prefix)
+    server = make_server(daemon, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/summarize", data=b"{}",
+            headers={"content-type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert json.loads(response.read()) == {"ok": False, "reason": "nothing to summarize yet"}
+    finally:
+        server.shutdown()
+        server.server_close()

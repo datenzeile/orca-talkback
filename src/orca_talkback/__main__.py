@@ -1,6 +1,7 @@
 """Run the orca-talkback daemon: uv run python -m orca_talkback"""
 
 import argparse
+import json
 import math
 import os
 import signal
@@ -33,6 +34,7 @@ from orca_talkback.speaker import (
     resolve_input_device,
 )
 from orca_talkback.spoken import spoken_sentences
+from orca_talkback.summary import endpoint_url, summary_sentences
 from orca_talkback.visibility import orca_is_visible
 
 KOKORO_BASE_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
@@ -65,6 +67,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--vad-threshold", type=float, default=0.8)
     parser.add_argument("--input-device", default=None,
                         help="microphone for barge-in, matched by name (default: the system input)")
+    summaries = parser.add_argument_group(
+        "summaries on demand", "POST /summarize speaks a short summary of the last reply. Off unless "
+                               "--summary-url and --summary-model are set (any OpenAI-compatible endpoint).",
+    )
+    summaries.add_argument("--summary-url", type=endpoint_url, default=None,
+                           help="OpenAI-compatible base URL, e.g. http://127.0.0.1:8000/v1")
+    summaries.add_argument("--summary-model", default=None, help="model name the endpoint expects")
+    summaries.add_argument("--summary-key-command", default=None,
+                           help="command that prints the API key (run without a shell; keeps the key out of flags)")
+    summaries.add_argument("--summary-extra-body", type=json.loads, default=None,
+                           help='JSON merged into the request, e.g. \'{"chat_template_kwargs": {"thinking": false}}\'')
+    summaries.add_argument("--summary-timeout", type=float, default=20.0,
+                           help="seconds to wait for the endpoint before giving up")
     return parser.parse_args(argv)
 
 
@@ -162,11 +177,20 @@ def main(argv: list[str] | None = None) -> None:
         open_input=choose_microphone(args.input_device) if args.barge_in else None,
         make_detector=detector_factory, refresh_devices=refresh_sounddevice_devices, log=log,
     )
+    summarize = None
+    if args.summary_url and args.summary_model:
+        summarize = partial(
+            summary_sentences, url=args.summary_url, model=args.summary_model,
+            key_command=args.summary_key_command, extra_body=args.summary_extra_body,
+            timeout=args.summary_timeout,
+        )
+        log(f"[summary] on demand via {args.summary_url} ({args.summary_model})")
     daemon = VoiceDaemon(
         FocusRules(), speaker, last_assistant_message,
         spoken_sentences,
         log=log, verbose=args.verbose,
         orca_visible_check=None if args.speak_when_hidden else orca_is_visible,
+        summarize=summarize,
     )
     if not args.speak_when_hidden:
         log("[speak] only while an Orca window is visible on a screen (--speak-when-hidden to change)")

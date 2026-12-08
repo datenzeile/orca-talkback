@@ -14,6 +14,12 @@ from orca_talkback.rules import Action, FocusRules, Speak, Stop, is_agent_messag
 PROMPT_MATCH_SECONDS = 15
 # A reply that finished while Orca was hidden plays when you come back, if you come back this soon.
 HELD_REPLY_SECONDS = 600
+# Said when a summary was asked for but none could be made, so the shortcut never just goes quiet.
+NO_SUMMARY = "No summary right now."
+
+
+def start_daemon_thread(work: Callable[[], None]) -> None:
+    threading.Thread(target=work, name="summary", daemon=True).start()
 
 
 class VoiceDaemon:
@@ -27,9 +33,16 @@ class VoiceDaemon:
         verbose: bool = False,
         orca_visible_check: Callable[[], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        summarize: Callable[[str], Iterable[str]] | None = None,
+        start_thread: Callable[[Callable[[], None]], None] = start_daemon_thread,
     ) -> None:
         self._rules = rules
         self._clock = clock
+        # On-demand summaries: off unless a summarizer is configured. The pane whose reply was last
+        # spoken or held is the one a summary is about.
+        self._summarize = summarize
+        self._start_thread = start_thread
+        self._last_reply_pane: str | None = None
         # The latest prompt the Claude Code hook reported for each session: when, and whether it was yours.
         self._prompts: dict[str, tuple[float, bool]] = {}
         # Each session's pane, and when each pane last woke up without a confirmed prompt from you,
@@ -181,6 +194,7 @@ class VoiceDaemon:
         elif isinstance(action, Speak):
             if self._orca_visible_check is not None and not self._orca_visible_check():
                 self._held_reply = (action.pane_key, self._clock())
+                self._last_reply_pane = action.pane_key
                 self._log("[speak] holding the reply until Orca is visible")
                 return
             self._speak(action.pane_key)
@@ -190,8 +204,46 @@ class VoiceDaemon:
         if not message.strip():
             self._log(f"[speak] no message for {pane_key}")
             return
+        self._last_reply_pane = pane_key
         self._log(f"[speak] reply from {pane_key}")
         self._speaker.speak(self._logged(self._to_sentences(message)))
+
+    def handle_summarize(self, payload: dict) -> dict:
+        """Speak a short summary of the reply last spoken or held, instead of the reply itself.
+
+        Answers at once and does the work on another thread: reading the reply and asking the model
+        take seconds, and the caller (a palette command or shortcut) should not wait for them.
+        """
+        with self._lock:
+            if self._summarize is None:
+                return {"ok": False, "reason": "summaries are off"}
+            pane_key = self._last_reply_pane
+            if pane_key is None:
+                return {"ok": False, "reason": "nothing to summarize yet"}
+            self._held_reply = None  # the summary replaces a reply still waiting to be played
+        self._speaker.stop("summary requested")
+        self._start_thread(lambda: self._speak_summary(pane_key))
+        return {"ok": True}
+
+    def _speak_summary(self, pane_key: str) -> None:
+        message = self._lookup_message(pane_key)
+        if not message.strip():
+            self._log(f"[summary] no message for {pane_key}")
+            return
+        self._log(f"[summary] {pane_key}")
+        self._speaker.speak(self._logged(self._summary_or_notice(message)))
+
+    def _summary_or_notice(self, message: str) -> Iterable[str]:
+        """The summary's sentences; if it fails before saying anything, a short notice instead of silence."""
+        said_something = False
+        try:
+            for sentence in self._summarize(message):
+                said_something = True
+                yield sentence
+        except Exception as error:
+            self._log(f"[summary] failed: {error}")
+            if not said_something:
+                yield NO_SUMMARY
 
     def _logged(self, sentences: Iterable[str]) -> Iterable[str]:
         for sentence in sentences:
@@ -214,12 +266,13 @@ def make_server(
     port: int = 47823,
     log: Callable[[str], None] = print,
 ) -> ThreadingHTTPServer:
-    routes: dict[str, Callable[[dict], None]] = {
+    routes: dict[str, Callable[[dict], dict | None]] = {
         "/focus": daemon.handle_focus,
         "/status": daemon.handle_status,
         "/stop": daemon.handle_stop,
         "/mutes": daemon.handle_mutes,
         "/prompt": daemon.handle_prompt,
+        "/summarize": daemon.handle_summarize,
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -251,7 +304,7 @@ def make_server(
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(payload, dict):
                     raise ValueError("payload must be a JSON object")
-                route(payload)
+                result = route(payload)
             except ValueError as error:  # includes json.JSONDecodeError
                 self._respond(400, {"error": str(error)})
                 return
@@ -259,7 +312,7 @@ def make_server(
                 log(f"[error] {self.path}: {error!r}")
                 self._respond(500, {"error": "internal error"})
                 return
-            self._respond(200, {"ok": True})
+            self._respond(200, result if isinstance(result, dict) else {"ok": True})
 
         def _respond(self, status: int, body: dict) -> None:
             encoded = json.dumps(body).encode()

@@ -36,6 +36,11 @@ def test_strip_truncates_at_sentence_boundary():
     assert stripped.endswith(".")
 
 
+def test_strip_keeps_more_of_the_reply_when_asked():
+    text = "This sentence is short enough. " * 40
+    assert strip_for_speech(text, max_chars=12_000) == text.strip()
+
+
 def test_last_spoken_line_wins():
     reply = "<!-- spoken: Old line here, ignore it. -->\nBody.\n<!-- spoken: The newest spoken line wins. -->"
     assert extract_spoken_line(reply) == "The newest spoken line wins."

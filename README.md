@@ -42,6 +42,7 @@ The last line is the next prompt being sent: playback stops the moment the agent
 - [Turning it on and off](#turning-it-on-and-off)
 - [Speaking or reading](#speaking-or-reading)
 - [Configuration](#configuration)
+- [Summaries on demand](#summaries-on-demand)
 - [Privacy](#privacy)
 - [Troubleshooting](#troubleshooting)
 - [Limitations](#limitations)
@@ -197,13 +198,34 @@ Set `ORCA_CLI_COMMAND` if your `orca` binary lives somewhere unusual.
 
 ---
 
+## Summaries on demand
+
+Off by default. When an agent wrote no spoken line, the daemon reads a cleaned-up copy of the whole reply. To hear a short version instead, point the daemon at any OpenAI-compatible chat endpoint (a local model server, or a gateway in front of one) and send `POST /summarize` (for example from an Orca command bound to a shortcut):
+
+```bash
+orca-talkback --summary-url http://127.0.0.1:8000/v1 --summary-model your-model
+curl -s -X POST -H 'content-type: application/json' -d '{}' 127.0.0.1:47823/summarize
+```
+
+The daemon stops what it is saying, takes the reply it last spoke (or is holding until Orca is visible), and speaks a one-to-three sentence summary as it streams in. A reply that already has a spoken line is summarised by that line, with no model call. If the endpoint fails before the first sentence, you hear "No summary right now."
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--summary-url` | off | OpenAI-compatible base URL (`http` or `https`) |
+| `--summary-model` | off | Model name the endpoint expects |
+| `--summary-key-command` | none | Command that prints the API key, run without a shell, so the key stays out of flags and logs |
+| `--summary-extra-body` | none | JSON merged into the request, for endpoint-specific options such as turning a model's thinking off |
+| `--summary-timeout` | `20` | Seconds to wait for the endpoint |
+
+---
+
 ## Privacy
 
 | Data | Where it goes |
 |---|---|
 | Microphone audio | Stays on your Mac. Opened only while it is speaking, used only for barge-in, never recorded. |
 | Speech | Synthesised on your Mac. |
-| The agent's reply text | Read from Orca on your Mac and never sent anywhere. orca-talkback makes no network calls. |
+| The agent's reply text | Read from Orca on your Mac and never sent anywhere. orca-talkback makes no network calls, unless you turn on [summaries](#summaries-on-demand): then a cleaned-up reply you ask to summarise goes to the endpoint you configured. |
 | The daemon | Listens on `127.0.0.1` only and rejects non-JSON requests, which blocks simple cross-site requests from web pages. |
 
 ---
