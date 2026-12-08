@@ -1,6 +1,6 @@
 # ABOUTME: On-demand spoken summaries: asks an OpenAI-compatible chat endpoint for a short spoken version of
 # ABOUTME: a reply and streams it back sentence by sentence. Used only when summary flags are configured.
-"""Summarise a written agent reply into one to three spoken sentences.
+"""Summarise a written agent reply into two to four spoken sentences.
 
 Opt-in: nothing here runs unless the daemon is started with a summary endpoint and model. The endpoint
 can be any OpenAI-compatible server (a local model server or a gateway in front of one).
@@ -23,17 +23,17 @@ from orca_talkback.spoken import (
 
 # How much of the cleaned-up reply is sent; long replies are cut at a sentence boundary.
 SUMMARY_INPUT_CHARS = 12_000
-SUMMARY_MAX_TOKENS = 200
+SUMMARY_MAX_TOKENS = 320
 KEY_COMMAND_TIMEOUT_SECONDS = 10
 SYSTEM_PROMPT = (
     "You turn a coding agent's written reply into what it would say out loud to a colleague. "
-    "Answer with one to three short conversational sentences: what was done or found, and any question "
+    "Answer with two to four short conversational sentences: what was done or found, and any question "
     "for the user. Make the first sentence short. No markdown, code, file paths, URLs or lists."
 )
 # Why: without thinking, a model tends to answer a bare reply as if it were a question to it, so the reply
 # is quoted and the task restated after it.
 SPEAK_AS_AGENT = (
-    "Say this reply out loud as the agent who wrote it, in one to three short sentences. "
+    "Say this reply out loud as the agent who wrote it, in two to four short sentences. "
     "Retell it; do not answer it or comment on it."
 )
 

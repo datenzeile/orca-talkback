@@ -207,7 +207,9 @@ orca-talkback --summary-url http://127.0.0.1:8000/v1 --summary-model your-model
 curl -s -X POST -H 'content-type: application/json' -d '{}' 127.0.0.1:47823/summarize
 ```
 
-The daemon stops what it is saying, takes the reply it last spoke (or is holding until Orca is visible), and speaks a one-to-three sentence summary as it streams in. A reply that already has a spoken line is summarised by that line, with no model call. If the endpoint fails before the first sentence, you hear "No summary right now."
+`POST /read-whole` works with or without summaries: it reads the whole last reply, cleaned up like the normal reading but not cut short, and never replaced by a spoken line.
+
+The daemon stops what it is saying, takes the reply it last spoke (or is holding until Orca is visible), and speaks a two-to-four sentence summary as it streams in. A reply that already has a spoken line is summarised by that line, with no model call. If the endpoint fails before the first sentence, you hear "No summary right now."
 
 | Flag | Default | What it does |
 |---|---|---|
@@ -216,6 +218,7 @@ The daemon stops what it is saying, takes the reply it last spoke (or is holding
 | `--summary-key-command` | none | Command that prints the API key, run without a shell, so the key stays out of flags and logs |
 | `--summary-extra-body` | none | JSON merged into the request, for endpoint-specific options such as turning a model's thinking off |
 | `--summary-timeout` | `20` | Seconds to wait for the endpoint |
+| `--summary-by-default` | off | Speak every finished reply as its summary (the normal reading if the summary fails); `POST /read-whole` then reads the whole last reply |
 
 ---
 

@@ -73,9 +73,9 @@ def test_the_request_asks_for_a_short_spoken_summary_of_the_reply():
     request = summary_request("The full reply.", model="some-model")
     assert request["model"] == "some-model"
     assert request["stream"] is True
-    assert request["max_tokens"] <= 300
+    assert 200 < request["max_tokens"] <= 400
     assert request["messages"][0]["role"] == "system"
-    assert "one to three" in request["messages"][0]["content"]
+    assert "two to four" in request["messages"][0]["content"]
     assert request["messages"][1]["role"] == "user"
 
 
@@ -174,6 +174,11 @@ def test_summary_flags_are_off_by_default():
     args = parse_args([])
     assert args.summary_url is None
     assert args.summary_model is None
+    assert args.summary_by_default is False
+
+
+def test_summaries_can_replace_the_normal_reading():
+    assert parse_args(["--summary-by-default"]).summary_by_default is True
 
 
 def test_summary_flags_parse():

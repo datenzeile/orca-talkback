@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from orca_talkback.focus_memory import FocusMemory
 from orca_talkback.rules import Action, FocusRules, Speak, Stop, is_agent_message
+from orca_talkback.spoken import whole_reply_sentences
 
 # How long after the hook reports your prompt the agent may start working and still count as prompted.
 PROMPT_MATCH_SECONDS = 15
@@ -38,6 +39,8 @@ class VoiceDaemon:
         summarize: Callable[[str], Iterable[str]] | None = None,
         start_thread: Callable[[Callable[[], None]], None] = start_daemon_thread,
         focus_memory: FocusMemory | None = None,
+        summary_by_default: bool = False,
+        to_whole_sentences: Callable[[str], Iterable[str]] = whole_reply_sentences,
     ) -> None:
         self._rules = rules
         self._clock = clock
@@ -53,6 +56,9 @@ class VoiceDaemon:
         # spoken or held is the one a summary is about.
         self._summarize = summarize
         self._start_thread = start_thread
+        # With summaries by default, a finished reply is spoken as its summary; the whole reply on request.
+        self._summary_by_default = summary_by_default and summarize is not None
+        self._to_whole_sentences = to_whole_sentences
         self._last_reply_pane: str | None = None
         # The latest prompt the Claude Code hook reported for each session: when, and whether it was yours.
         self._prompts: dict[str, tuple[float, bool]] = {}
@@ -229,6 +235,10 @@ class VoiceDaemon:
             self._log(f"[speak] no message for {pane_key}")
             return
         self._last_reply_pane = pane_key
+        if self._summary_by_default:
+            self._log(f"[speak] summary of the reply from {pane_key}")
+            self._speaker.speak(self._logged(self._summary_or(message, lambda: self._to_sentences(message))))
+            return
         self._log(f"[speak] reply from {pane_key}")
         self._speaker.speak(self._logged(self._to_sentences(message)))
 
@@ -255,10 +265,10 @@ class VoiceDaemon:
             self._log(f"[summary] no message for {pane_key}")
             return
         self._log(f"[summary] {pane_key}")
-        self._speaker.speak(self._logged(self._summary_or_notice(message)))
+        self._speaker.speak(self._logged(self._summary_or(message, lambda: [NO_SUMMARY])))
 
-    def _summary_or_notice(self, message: str) -> Iterable[str]:
-        """The summary's sentences; if it fails before saying anything, a short notice instead of silence."""
+    def _summary_or(self, message: str, fallback: Callable[[], Iterable[str]]) -> Iterable[str]:
+        """The summary's sentences; if it fails before saying anything, the fallback instead of silence."""
         said_something = False
         try:
             for sentence in self._summarize(message):
@@ -267,7 +277,26 @@ class VoiceDaemon:
         except Exception as error:
             self._log(f"[summary] failed: {error}")
             if not said_something:
-                yield NO_SUMMARY
+                yield from fallback()
+
+    def handle_read_whole(self, payload: dict) -> dict:
+        """Read the whole reply last spoken or held, past the usual cut and instead of any summary."""
+        with self._lock:
+            pane_key = self._last_reply_pane
+            if pane_key is None:
+                return {"ok": False, "reason": "nothing to read yet"}
+            self._held_reply = None
+        self._speaker.stop("whole reply requested")
+        self._start_thread(lambda: self._speak_whole(pane_key))
+        return {"ok": True}
+
+    def _speak_whole(self, pane_key: str) -> None:
+        message = self._lookup_message(pane_key)
+        if not message.strip():
+            self._log(f"[speak] no message for {pane_key}")
+            return
+        self._log(f"[speak] the whole reply from {pane_key}")
+        self._speaker.speak(self._logged(self._to_whole_sentences(message)))
 
     def _logged(self, sentences: Iterable[str]) -> Iterable[str]:
         for sentence in sentences:
@@ -306,6 +335,7 @@ def make_server(
         "/mutes": daemon.handle_mutes,
         "/prompt": daemon.handle_prompt,
         "/summarize": daemon.handle_summarize,
+        "/read-whole": daemon.handle_read_whole,
     }
 
     class Handler(BaseHTTPRequestHandler):

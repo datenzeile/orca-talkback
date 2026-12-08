@@ -6,6 +6,8 @@ from collections.abc import Iterator
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 MIN_SENTENCE_CHARS = 20
 MAX_FALLBACK_CHARS = 600
+# Reading a whole reply on request still stops somewhere, so a runaway reply cannot talk for an hour.
+WHOLE_REPLY_CHARS = 20_000
 # The line an agent in an Orca chat adds to the end of its reply when voice mode is on, written
 # as a markdown link reference definition, which Orca's chat view hides. The older HTML-comment
 # form is still read. Claude Code's terminal prints both, so terminal sessions are not asked for one.
@@ -83,3 +85,9 @@ def spoken_sentences(reply: str) -> Iterator[str]:
     """Yield what to say: the agent's own hidden spoken line, or else the cleaned-up reply."""
     spoken_line = extract_spoken_line(reply)
     yield from split_sentences(spoken_line if spoken_line is not None else strip_for_speech(reply))
+
+
+def whole_reply_sentences(reply: str) -> list[str]:
+    """The whole reply as spoken sentences, read on request: cleaned up like the fallback, but not cut short,
+    and never replaced by the agent's spoken line."""
+    return split_sentences(strip_for_speech(reply, max_chars=WHOLE_REPLY_CHARS))

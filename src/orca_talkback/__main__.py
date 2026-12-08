@@ -82,6 +82,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                            help='JSON merged into the request, e.g. \'{"chat_template_kwargs": {"thinking": false}}\'')
     summaries.add_argument("--summary-timeout", type=float, default=20.0,
                            help="seconds to wait for the endpoint before giving up")
+    summaries.add_argument("--summary-by-default", action="store_true",
+                           help="speak each finished reply as its summary; POST /read-whole reads the whole reply")
     return parser.parse_args(argv)
 
 
@@ -195,6 +197,7 @@ def main(argv: list[str] | None = None) -> None:
         orca_visible_check=None if args.speak_when_hidden else orca_is_visible,
         summarize=summarize,
         focus_memory=FocusMemory(model_cache_dir() / "focus.json"),
+        summary_by_default=args.summary_by_default,
     )
     if not args.speak_when_hidden:
         log("[speak] only while an Orca window is visible on a screen (--speak-when-hidden to change)")

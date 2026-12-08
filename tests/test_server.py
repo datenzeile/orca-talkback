@@ -26,7 +26,7 @@ class FakeSpeaker:
 
 
 def make_daemon(messages: dict[str, str] | None = None, lookup_message=None, verbose: bool = False,
-                orca_visible_check=None, summarize=None):
+                orca_visible_check=None, summarize=None, summary_by_default: bool = False):
     speaker = FakeSpeaker()
     log_lines: list[str] = []
     daemon = VoiceDaemon(
@@ -38,6 +38,8 @@ def make_daemon(messages: dict[str, str] | None = None, lookup_message=None, ver
         orca_visible_check=orca_visible_check,
         summarize=summarize,
         start_thread=lambda work: work(),
+        summary_by_default=summary_by_default,
+        to_whole_sentences=lambda reply: [f"whole: {reply}"],
     )
     daemon.log_lines = log_lines
     return daemon, speaker
@@ -606,3 +608,65 @@ def test_other_request_errors_are_still_reported(capsys):
     finally:
         server.server_close()
     assert "RuntimeError: something else broke" in capsys.readouterr().err
+
+
+
+def finish_in_focus(daemon, pane_key="pane-a"):
+    daemon.handle_focus(focus_payload(FOCUSED))
+    daemon.handle_status(status_payload(FOCUSED, pane_key, "working"))
+    daemon.handle_status(status_payload(FOCUSED, pane_key, "done"))
+
+
+def test_with_summaries_by_default_a_finished_reply_is_summarized():
+    daemon, speaker = make_daemon({"pane-a": "Long reply."}, summarize=summarize_by_prefix, summary_by_default=True)
+    finish_in_focus(daemon)
+    assert speaker.spoken == [["summary of Long reply."]]
+    assert "[speak] summary of the reply from pane-a" in daemon.log_lines
+
+
+def test_a_failed_default_summary_reads_the_reply_instead():
+    def failing(reply):
+        raise RuntimeError("endpoint down")
+        yield  # pragma: no cover - makes this a generator, like the real summarizer
+
+    daemon, speaker = make_daemon({"pane-a": "Long reply."}, summarize=failing, summary_by_default=True)
+    finish_in_focus(daemon)
+    assert speaker.spoken == [["spoken: Long reply."]]
+    assert any(line.startswith("[summary] failed: ") for line in daemon.log_lines)
+
+
+def test_summaries_by_default_need_a_summarizer():
+    daemon, speaker = make_daemon({"pane-a": "Long reply."}, summary_by_default=True)
+    finish_in_focus(daemon)
+    assert speaker.spoken == [["spoken: Long reply."]]
+
+
+def test_the_whole_reply_can_be_read_on_request():
+    daemon, speaker = make_daemon({"pane-a": "Long reply."}, summarize=summarize_by_prefix, summary_by_default=True)
+    finish_in_focus(daemon)
+    assert daemon.handle_read_whole({}) == {"ok": True}
+    assert speaker.stops[-1] == "whole reply requested"
+    assert speaker.spoken[-1] == ["whole: Long reply."]
+    assert "[speak] the whole reply from pane-a" in daemon.log_lines
+
+
+def test_nothing_to_read_whole_before_a_reply_was_spoken():
+    daemon, speaker = make_daemon({"pane-a": "Long reply."})
+    assert daemon.handle_read_whole({}) == {"ok": False, "reason": "nothing to read yet"}
+    assert speaker.spoken == []
+
+
+def test_http_read_whole_answers_with_the_outcome():
+    daemon, _ = make_daemon({})
+    server = make_server(daemon, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/read-whole", data=b"{}",
+            headers={"content-type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert json.loads(response.read()) == {"ok": False, "reason": "nothing to read yet"}
+    finally:
+        server.shutdown()
+        server.server_close()

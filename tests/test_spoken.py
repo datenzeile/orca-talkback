@@ -4,6 +4,7 @@ from orca_talkback.spoken import (
     split_sentences,
     spoken_sentences,
     strip_for_speech,
+    whole_reply_sentences,
 )
 
 
@@ -80,3 +81,16 @@ def test_latest_spoken_line_wins_across_both_forms():
 
 def test_cleanup_drops_markdown_comments():
     assert strip_for_speech("Visible text here.\n\n[//]: # (spoken: hidden line)") == "Visible text here."
+
+
+def test_the_whole_reply_is_read_past_the_usual_cut():
+    reply = "This sentence is short enough. " * 40 + "\n\n```py\nprint(1)\n```\n\nThe last sentence counts too."
+    sentences = whole_reply_sentences(reply)
+    assert sentences[-1] == "The last sentence counts too."
+    assert sum(len(sentence) for sentence in sentences) > 1200
+    assert not any("print" in sentence for sentence in sentences)
+
+
+def test_the_whole_reply_is_read_instead_of_its_spoken_line():
+    reply = "I fixed the login form and all tests pass.\n\n[//]: # (spoken: Login form fixed.)"
+    assert whole_reply_sentences(reply) == ["I fixed the login form and all tests pass."]
