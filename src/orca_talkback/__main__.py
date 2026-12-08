@@ -19,6 +19,7 @@ from orca_talkback.audio import (
     make_aec_processor,
     make_speech_probability,
 )
+from orca_talkback.audio_devices import default_device_ids
 from orca_talkback.focus_memory import FocusMemory
 from orca_talkback.replies import last_assistant_message
 from orca_talkback.rules import FocusRules
@@ -177,6 +178,7 @@ def main(argv: list[str] | None = None) -> None:
         synthesize, open_sounddevice_output,
         open_input=choose_microphone(args.input_device) if args.barge_in else None,
         make_detector=detector_factory, refresh_devices=refresh_sounddevice_devices, log=log,
+        default_devices=default_device_ids,
     )
     summarize = None
     if args.summary_url and args.summary_model:

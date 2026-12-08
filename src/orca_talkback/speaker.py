@@ -44,8 +44,9 @@ class Speaker:
     start(), stop() and close(); output streams also take write(frames).
     make_detector() returns a BargeInDetector for each reply.
     refresh_devices() rereads the audio device list. It is only called when a stream fails to
-    open (a headset reconnected since startup), because refreshing after every reply leaves
-    macOS audio resources behind and playback gradually starts to underrun.
+    open (a headset reconnected since startup), or when default_devices() reports that macOS's
+    default speaker or microphone changed since the last read, because refreshing after every reply
+    leaves macOS audio resources behind and playback gradually starts to underrun.
     """
 
     def __init__(
@@ -56,6 +57,7 @@ class Speaker:
         make_detector: Callable[[], Any] | None = None,
         refresh_devices: Callable[[], None] | None = None,
         log: Callable[[str], None] = print,
+        default_devices: Callable[[], Any] | None = None,
     ) -> None:
         self._synthesize = synthesize
         self._open_output = open_output
@@ -63,6 +65,8 @@ class Speaker:
         self._make_detector = make_detector
         self._refresh_devices = refresh_devices
         self._log = log
+        self._default_devices = default_devices
+        self._known_devices = default_devices() if default_devices is not None else None
         self._lock = threading.Lock()
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
@@ -110,7 +114,24 @@ class Speaker:
             if self._thread.is_alive():
                 self._log("[speaker] previous playback did not stop within 2 s")
 
+    def _follow_default_devices(self) -> None:
+        """Reread the device list when macOS's default speaker or microphone changed since the last read."""
+        if self._default_devices is None or self._refresh_devices is None:
+            return
+        current = self._default_devices()
+        if current is None or current == self._known_devices:
+            return
+        self._log("[speaker] the default audio devices changed; rereading them")
+        try:
+            self._refresh_devices()
+        except Exception as error:
+            self._log(f"[speaker] device refresh failed: {error!r}")
+            return
+        self._known_devices = current
+
     def _play(self, sentences: Iterator[str], cancel: threading.Event) -> None:
+        # Before any stream of this reply opens, and after the previous reply's streams are closed.
+        self._follow_default_devices()
         synthesized: queue.Queue = queue.Queue(maxsize=1)
         threading.Thread(
             target=self._synthesize_ahead, args=(sentences, synthesized, cancel), daemon=True,

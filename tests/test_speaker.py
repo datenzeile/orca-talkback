@@ -372,3 +372,36 @@ def test_a_microphone_chosen_by_name_is_looked_up_again_on_each_open():
         open_named_input(lambda chunk: None, name="External Microphone",
                          query_devices=lambda devices=devices: devices, open_input=open_input)
     assert opened == [1, 0]
+
+
+def test_a_changed_default_device_is_picked_up_before_the_next_reply():
+    events: list[str] = []
+    devices = [(10, 20)]
+
+    def open_output(sample_rate):
+        events.append("open output")
+        return FakeOutput()
+
+    speaker = Speaker(short_audio, open_output, refresh_devices=lambda: events.append("refresh"),
+                      default_devices=lambda: devices[0], log=events.append)
+    speaker.speak(["One."])
+    speaker.wait(2)
+    devices[0] = (11, 20)  # a USB interface was plugged in and macOS made it the default output
+    speaker.speak(["Two."])
+    speaker.wait(2)
+    speaker.speak(["Three."])
+    speaker.wait(2)
+    assert [event for event in events if event in ("open output", "refresh")] == [
+        "open output", "refresh", "open output", "open output",
+    ]
+    assert "[speaker] the default audio devices changed; rereading them" in events
+
+
+def test_unknown_default_devices_never_refresh():
+    refreshes: list[int] = []
+    speaker = Speaker(short_audio, lambda sample_rate: FakeOutput(), refresh_devices=lambda: refreshes.append(1),
+                      default_devices=lambda: None, log=lambda line: None)
+    for text in ("One.", "Two."):
+        speaker.speak([text])
+        speaker.wait(2)
+    assert refreshes == []
