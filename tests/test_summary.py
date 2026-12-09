@@ -190,3 +190,44 @@ def test_summary_flags_parse():
     assert args.summary_url == "http://127.0.0.1:8000/v1"
     assert args.summary_extra_body == {"chat_template_kwargs": {"thinking": False}}
     assert args.summary_timeout == 15.0
+
+
+
+def test_questions_by_voice_are_off_by_default():
+    args = parse_args([])
+    assert args.voice_gateway_url is None
+    assert args.voice_gateway_model is None
+
+
+def test_voice_gateway_flags_parse():
+    args = parse_args([
+        "--voice-gateway-url", "ws://127.0.0.1:8007/ws/voice", "--voice-gateway-model", "m",
+        "--voice-gateway-fallback-model", "f", "--voice-gateway-llm-options", '{"chat_template_kwargs": {"thinking": false}}',
+        "--voice-gateway-first-token-timeout", "6",
+    ])
+    assert args.voice_gateway_url == "ws://127.0.0.1:8007/ws/voice"
+    assert args.voice_gateway_llm_options == {"chat_template_kwargs": {"thinking": False}}
+    assert args.voice_gateway_first_token_timeout == 6.0
+    assert args.voice_gateway_language == "en"
+
+
+def test_the_gateway_session_config_carries_model_options_and_fallback():
+    from orca_talkback.__main__ import voice_gateway_config
+
+    args = parse_args([
+        "--voice-gateway-url", "ws://127.0.0.1:8007/ws/voice", "--voice-gateway-model", "m",
+        "--voice-gateway-fallback-model", "f", "--voice-gateway-llm-options", '{"chat_template_kwargs": {"thinking": false}}',
+    ])
+    assert voice_gateway_config(args) == {
+        "type": "config", "sample_rate": 16000, "streaming": True, "language": "en", "model": "m",
+        "llm_options": {"chat_template_kwargs": {"thinking": False}},
+        "fallback_model": "f", "llm_first_token_timeout": 8.0,
+    }
+
+
+def test_without_a_fallback_the_session_config_names_no_timeout():
+    from orca_talkback.__main__ import voice_gateway_config
+
+    args = parse_args(["--voice-gateway-url", "ws://127.0.0.1:8007/ws/voice", "--voice-gateway-model", "m"])
+    assert "fallback_model" not in voice_gateway_config(args)
+    assert "llm_first_token_timeout" not in voice_gateway_config(args)

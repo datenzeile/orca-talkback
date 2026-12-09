@@ -26,7 +26,7 @@ class FakeSpeaker:
 
 
 def make_daemon(messages: dict[str, str] | None = None, lookup_message=None, verbose: bool = False,
-                orca_visible_check=None, summarize=None, summary_by_default: bool = False):
+                orca_visible_check=None, summarize=None, summary_by_default: bool = False, conversation=None):
     speaker = FakeSpeaker()
     log_lines: list[str] = []
     daemon = VoiceDaemon(
@@ -40,6 +40,7 @@ def make_daemon(messages: dict[str, str] | None = None, lookup_message=None, ver
         start_thread=lambda work: work(),
         summary_by_default=summary_by_default,
         to_whole_sentences=lambda reply: [f"whole: {reply}"],
+        conversation=conversation,
     )
     daemon.log_lines = log_lines
     return daemon, speaker
@@ -667,6 +668,77 @@ def test_http_read_whole_answers_with_the_outcome():
         )
         with urllib.request.urlopen(request, timeout=5) as response:
             assert json.loads(response.read()) == {"ok": False, "reason": "nothing to read yet"}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+
+class FakeConversation:
+    def __init__(self, busy: bool = False):
+        self.asked: list[tuple[str, str]] = []
+        self.resets = 0
+        self.busy = busy
+
+    def ask(self, pane_key, reply):
+        self.asked.append((pane_key, reply))
+        return True
+
+    def reset(self):
+        self.resets += 1
+
+
+def test_questions_are_off_without_a_conversation():
+    daemon, _ = make_daemon({"pane-a": "Long reply."})
+    finish_in_focus(daemon)
+    assert daemon.handle_ask({}) == {"ok": False, "reason": "questions are off"}
+
+
+def test_nothing_to_ask_about_before_a_reply_was_spoken():
+    daemon, _ = make_daemon({}, conversation=FakeConversation())
+    assert daemon.handle_ask({}) == {"ok": False, "reason": "nothing to ask about yet"}
+
+
+def test_a_question_is_about_the_reply_last_spoken():
+    conversation = FakeConversation()
+    daemon, speaker = make_daemon({"pane-a": "Long reply."}, conversation=conversation)
+    finish_in_focus(daemon)
+    resets_before = conversation.resets
+    assert daemon.handle_ask({}) == {"ok": True}
+    assert speaker.stops[-1] == "question"
+    assert conversation.asked == [("pane-a", "Long reply.")]
+    assert conversation.resets == resets_before
+
+
+def test_a_second_question_waits_for_the_first():
+    daemon, _ = make_daemon({"pane-a": "Long reply."}, conversation=FakeConversation(busy=True))
+    finish_in_focus(daemon)
+    assert daemon.handle_ask({}) == {"ok": False, "reason": "already listening"}
+
+
+def test_moving_on_ends_the_spoken_conversation():
+    conversation = FakeConversation()
+    daemon, _ = make_daemon({"pane-a": "Long reply."}, conversation=conversation)
+    finish_in_focus(daemon)
+    resets = conversation.resets
+    daemon.handle_focus(focus_payload("workspace-other"))
+    assert conversation.resets == resets + 1
+    daemon.handle_focus(focus_payload(FOCUSED))
+    daemon.handle_status(status_payload(FOCUSED, "pane-a", "working"))
+    assert conversation.resets >= resets + 2
+
+
+def test_http_ask_answers_with_the_outcome():
+    daemon, _ = make_daemon({}, conversation=FakeConversation())
+    server = make_server(daemon, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/ask", data=b"{}",
+            headers={"content-type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert json.loads(response.read()) == {"ok": False, "reason": "nothing to ask about yet"}
     finally:
         server.shutdown()
         server.server_close()

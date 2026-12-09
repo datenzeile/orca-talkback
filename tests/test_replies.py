@@ -1,7 +1,7 @@
 import json
 import subprocess
 
-from orca_talkback.replies import last_assistant_message
+from orca_talkback.replies import last_assistant_message, recent_conversation
 
 EMPTY_READ = json.dumps({"ok": True, "result": {"entries": []}})
 
@@ -164,3 +164,44 @@ def test_missing_session_id_falls_back_without_calling_read():
     stdout = agents_json({"paneKey": "pane-a", "lastAssistantMessage": "Hi"})
     assert last_assistant_message("pane-a", run=fake_run(stdout, calls)) == "Hi"
     assert len(calls) == 1
+
+
+def conversation_entry(role: str, text: str = "", tools: list[str] | None = None) -> dict:
+    return {"kind": "message", "role": role, "text": text, "tools": tools or []}
+
+
+def conversation_run(*entries: dict, calls: list | None = None):
+    agents = agents_json({"paneKey": "pane-a", "orcaSessionId": "session-a", "lastAssistantMessage": "x"})
+    return fake_run(agents, calls=calls, read_stdout=read_json(*entries))
+
+
+def test_the_recent_conversation_is_told_turn_by_turn():
+    run = conversation_run(
+        conversation_entry("user", "Run the tests."),
+        conversation_entry("assistant", "", ["Bash"]),
+        conversation_entry("assistant", "Two tests failed: the database was down."),
+    )
+    assert recent_conversation("pane-a", run=run) == (
+        "You: Run the tests.\n"
+        "Agent used: Bash\n"
+        "Agent: Two tests failed: the database was down."
+    )
+
+
+def test_the_recent_conversation_reads_as_far_back_as_orca_allows():
+    calls: list = []
+    recent_conversation("pane-a", run=conversation_run(conversation_entry("user", "Hi."), calls=calls))
+    assert calls[-1][1:] == ["agent", "read", "session-a", "--json", "--limit", "100"]
+
+
+def test_a_long_conversation_keeps_its_most_recent_part():
+    run = conversation_run(*[conversation_entry("assistant", f"Step {n}: " + "x" * 200) for n in range(200)])
+    told = recent_conversation("pane-a", run=run, max_chars=2_000)
+    assert len(told) <= 2_000
+    assert told.endswith("Step 199: " + "x" * 200)
+    assert told.startswith("Agent: Step ")
+
+
+def test_no_conversation_for_an_unknown_pane_or_a_failing_cli():
+    assert recent_conversation("pane-b", run=conversation_run(conversation_entry("user", "Hi."))) == ""
+    assert recent_conversation("pane-a", run=raising_run(FileNotFoundError("orca"))) == ""

@@ -43,6 +43,7 @@ The last line is the next prompt being sent: playback stops the moment the agent
 - [Speaking or reading](#speaking-or-reading)
 - [Configuration](#configuration)
 - [Summaries on demand](#summaries-on-demand)
+- [Questions by voice](#questions-by-voice)
 - [Privacy](#privacy)
 - [Troubleshooting](#troubleshooting)
 - [Limitations](#limitations)
@@ -222,13 +223,30 @@ The daemon stops what it is saying, takes the reply it last spoke (or is holding
 
 ---
 
+## Questions by voice
+
+Off by default. Ask a follow-up question about the reply Talkback last read ("why did it fail?") and hear an answer. A streaming voice gateway does the listening and answering: it detects when you stop speaking, transcribes you, asks a model and speaks the answer over one WebSocket (`config` message first, then 16 kHz mono 16-bit PCM in; transcripts, `audio.start`, PCM and `turn_complete` out). Send `POST /ask` (for example from an Orca command bound to a shortcut), then speak.
+
+The answer comes from a read-only voice agent: its system prompt carries the agent's recent conversation (`orca agent read`) and the last reply, marked as a record rather than instructions; it never prompts the coding agent. The gateway session keeps your questions, so follow-ups work until you move on (another workspace, a new prompt, a new reply). The answer plays through the same speaker as replies, so talking over it stops it.
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--voice-gateway-url` | off | The gateway's WebSocket address |
+| `--voice-gateway-model` | off | Model the gateway answers with |
+| `--voice-gateway-fallback-model` | none | Model the gateway switches to when the first gives no answer in time |
+| `--voice-gateway-llm-options` | none | JSON the gateway adds to its model request, for example to turn a model's thinking off |
+| `--voice-gateway-first-token-timeout` | `8` | Seconds before the fallback model takes over |
+| `--voice-gateway-language` | `en` | Language of questions and answers |
+
+---
+
 ## Privacy
 
 | Data | Where it goes |
 |---|---|
 | Microphone audio | Stays on your Mac. Opened only while it is speaking, used only for barge-in, never recorded. |
 | Speech | Synthesised on your Mac. |
-| The agent's reply text | Read from Orca on your Mac and never sent anywhere. orca-talkback makes no network calls, unless you turn on [summaries](#summaries-on-demand): then a cleaned-up reply you ask to summarise goes to the endpoint you configured. |
+| The agent's reply text | Read from Orca on your Mac and never sent anywhere. orca-talkback makes no network calls, unless you turn on [summaries](#summaries-on-demand): then a cleaned-up reply you ask to summarise goes to the endpoint you configured. With [questions by voice](#questions-by-voice), your spoken question, the agent's recent conversation and the reply go to the voice gateway. |
 | The daemon | Listens on `127.0.0.1` only and rejects non-JSON requests, which blocks simple cross-site requests from web pages. |
 
 ---

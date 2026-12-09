@@ -405,3 +405,29 @@ def test_unknown_default_devices_never_refresh():
         speaker.speak([text])
         speaker.wait(2)
     assert refreshes == []
+
+
+def test_ready_audio_is_played_as_it_is_without_synthesis():
+    synthesized: list[str] = []
+    output = FakeOutput()
+
+    def synthesize(text):
+        synthesized.append(text)
+        return short_audio(text)
+
+    speaker = Speaker(synthesize, lambda sample_rate: output, log=lambda line: None)
+    chunk = np.full(1200, 0.25, dtype=np.float32)
+    speaker.play_audio(iter([(chunk, SAMPLE_RATE), (chunk, SAMPLE_RATE), (chunk, SAMPLE_RATE)]))
+    speaker.wait(2)
+    assert synthesized == []
+    assert output.total_samples() >= 3600
+
+
+def test_playing_ready_audio_replaces_what_was_being_said():
+    stops: list[str] = []
+    speaker = Speaker(short_audio, lambda sample_rate: FakeOutput(write_delay=0.01), log=stops.append)
+    speaker.speak(["A long sentence that is still being read."] * 20)
+    time.sleep(0.05)
+    speaker.play_audio(iter([(np.zeros(1200, dtype=np.float32), SAMPLE_RATE)]))
+    speaker.wait(2)
+    assert "[speaker] stop: replaced by a newer reply" in stops

@@ -20,8 +20,10 @@ from orca_talkback.audio import (
     make_speech_probability,
 )
 from orca_talkback.audio_devices import default_device_ids
+from orca_talkback.conversation import Conversation
 from orca_talkback.focus_memory import FocusMemory
-from orca_talkback.replies import last_assistant_message
+from orca_talkback.gateway import GatewaySession, ws_url
+from orca_talkback.replies import last_assistant_message, recent_conversation
 from orca_talkback.rules import FocusRules
 from orca_talkback.server import VoiceDaemon, make_server
 from orca_talkback.speaker import (
@@ -84,7 +86,35 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                            help="seconds to wait for the endpoint before giving up")
     summaries.add_argument("--summary-by-default", action="store_true",
                            help="speak each finished reply as its summary; POST /read-whole reads the whole reply")
+    questions = parser.add_argument_group(
+        "questions by voice", "POST /ask listens for a spoken question about the last reply and plays a voice "
+                              "gateway's answer. Off unless --voice-gateway-url and --voice-gateway-model are set.",
+    )
+    questions.add_argument("--voice-gateway-url", type=ws_url, default=None,
+                           help="streaming voice gateway, e.g. ws://127.0.0.1:8007/ws/voice")
+    questions.add_argument("--voice-gateway-model", default=None, help="model the gateway answers with")
+    questions.add_argument("--voice-gateway-fallback-model", default=None,
+                           help="model the gateway switches to when the first one gives no answer in time")
+    questions.add_argument("--voice-gateway-llm-options", type=json.loads, default=None,
+                           help='JSON the gateway adds to its model request, e.g. \'{"chat_template_kwargs": {"thinking": false}}\'')
+    questions.add_argument("--voice-gateway-first-token-timeout", type=float, default=8.0,
+                           help="seconds the gateway waits for the first model's first words before the fallback")
+    questions.add_argument("--voice-gateway-language", default="en", help="language of questions and answers")
     return parser.parse_args(argv)
+
+
+def voice_gateway_config(args: argparse.Namespace) -> dict:
+    """The session config the gateway gets once per conversation, before the system prompt is added."""
+    config = {
+        "type": "config", "sample_rate": SAMPLE_RATE, "streaming": True,
+        "language": args.voice_gateway_language, "model": args.voice_gateway_model,
+    }
+    if args.voice_gateway_llm_options:
+        config["llm_options"] = args.voice_gateway_llm_options
+    if args.voice_gateway_fallback_model:
+        config["fallback_model"] = args.voice_gateway_fallback_model
+        config["llm_first_token_timeout"] = args.voice_gateway_first_token_timeout
+    return config
 
 
 def kokoro_language(voice: str) -> str:
@@ -176,9 +206,11 @@ def main(argv: list[str] | None = None) -> None:
 
         detector_factory = new_detector
 
+    asks_questions = bool(args.voice_gateway_url and args.voice_gateway_model)
+    microphone = choose_microphone(args.input_device) if args.barge_in or asks_questions else None
     speaker = Speaker(
         synthesize, open_sounddevice_output,
-        open_input=choose_microphone(args.input_device) if args.barge_in else None,
+        open_input=microphone if args.barge_in else None,
         make_detector=detector_factory, refresh_devices=refresh_sounddevice_devices, log=log,
         default_devices=default_device_ids,
     )
@@ -190,6 +222,18 @@ def main(argv: list[str] | None = None) -> None:
             timeout=args.summary_timeout,
         )
         log(f"[summary] on demand via {args.summary_url} ({args.summary_model})")
+    conversation = None
+    if asks_questions:
+        config = voice_gateway_config(args)
+        conversation = Conversation(
+            new_session=lambda prompt: GatewaySession(args.voice_gateway_url, {**config, "system_prompt": prompt}, log=log),
+            recent_conversation=recent_conversation,
+            open_input=microphone,
+            play=speaker.play_audio,
+            say=speaker.speak,
+            log=log,
+        )
+        log(f"[ask] questions by voice via {args.voice_gateway_url} ({args.voice_gateway_model})")
     daemon = VoiceDaemon(
         FocusRules(), speaker, last_assistant_message,
         spoken_sentences,
@@ -198,6 +242,7 @@ def main(argv: list[str] | None = None) -> None:
         summarize=summarize,
         focus_memory=FocusMemory(model_cache_dir() / "focus.json"),
         summary_by_default=args.summary_by_default,
+        conversation=conversation,
     )
     if not args.speak_when_hidden:
         log("[speak] only while an Orca window is visible on a screen (--speak-when-hidden to change)")

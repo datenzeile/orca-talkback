@@ -41,6 +41,7 @@ class VoiceDaemon:
         focus_memory: FocusMemory | None = None,
         summary_by_default: bool = False,
         to_whole_sentences: Callable[[str], Iterable[str]] = whole_reply_sentences,
+        conversation: Any = None,
     ) -> None:
         self._rules = rules
         self._clock = clock
@@ -59,6 +60,8 @@ class VoiceDaemon:
         # With summaries by default, a finished reply is spoken as its summary; the whole reply on request.
         self._summary_by_default = summary_by_default and summarize is not None
         self._to_whole_sentences = to_whole_sentences
+        # Questions by voice about the reply last spoken; off unless a conversation is configured.
+        self._conversation = conversation
         self._last_reply_pane: str | None = None
         # The latest prompt the Claude Code hook reported for each session: when, and whether it was yours.
         self._prompts: dict[str, tuple[float, bool]] = {}
@@ -217,8 +220,10 @@ class VoiceDaemon:
     def _apply(self, action: Action | None) -> None:
         if action is not None:
             # You moved on (another workspace, a new prompt, the agent working again), or a newer
-            # reply is about to play, so a held reply is stale.
+            # reply is about to play, so a held reply is stale, and so is a spoken conversation about it.
             self._held_reply = None
+            if self._conversation is not None:
+                self._conversation.reset()
         if isinstance(action, Stop):
             self._speaker.stop(action.reason)
         elif isinstance(action, Speak):
@@ -279,6 +284,26 @@ class VoiceDaemon:
             if not said_something:
                 yield from fallback()
 
+    def handle_ask(self, payload: dict) -> dict:
+        """Listen for a spoken question about the reply last spoken or held, and play the voice agent's answer."""
+        with self._lock:
+            if self._conversation is None:
+                return {"ok": False, "reason": "questions are off"}
+            pane_key = self._last_reply_pane
+            if pane_key is None:
+                return {"ok": False, "reason": "nothing to ask about yet"}
+            if self._conversation.busy:
+                return {"ok": False, "reason": "already listening"}
+            self._held_reply = None
+        self._speaker.stop("question")
+        self._start_thread(lambda: self._ask(pane_key))
+        return {"ok": True}
+
+    def _ask(self, pane_key: str) -> None:
+        message = self._lookup_message(pane_key)
+        self._log(f"[ask] about the reply from {pane_key}")
+        self._conversation.ask(pane_key, message)
+
     def handle_read_whole(self, payload: dict) -> dict:
         """Read the whole reply last spoken or held, past the usual cut and instead of any summary."""
         with self._lock:
@@ -336,6 +361,7 @@ def make_server(
         "/prompt": daemon.handle_prompt,
         "/summarize": daemon.handle_summarize,
         "/read-whole": daemon.handle_read_whole,
+        "/ask": daemon.handle_ask,
     }
 
     class Handler(BaseHTTPRequestHandler):

@@ -77,11 +77,19 @@ class Speaker:
         return self._thread is not None and self._thread.is_alive()
 
     def speak(self, sentences: Iterable[str]) -> None:
+        self._start(iter(sentences), self._synthesize_ahead)
+
+    def play_audio(self, audio: Iterable[tuple[np.ndarray, int]]) -> None:
+        """Play audio that is already synthesised, as (samples, sample_rate) pieces, like a spoken reply:
+        it replaces what is being said, fades, and stops when you talk over it."""
+        self._start(iter(audio), self._pass_ahead)
+
+    def _start(self, items: Iterator[Any], produce: Callable[..., None]) -> None:
         with self._lock:
             self._stop_locked("replaced by a newer reply")
             self._cancel = threading.Event()
             self._thread = threading.Thread(
-                target=self._play, args=(iter(sentences), self._cancel), daemon=True,
+                target=self._play, args=(items, self._cancel, produce), daemon=True,
             )
             self._thread.start()
 
@@ -129,12 +137,13 @@ class Speaker:
             return
         self._known_devices = current
 
-    def _play(self, sentences: Iterator[str], cancel: threading.Event) -> None:
+    def _play(self, sentences: Iterator[Any], cancel: threading.Event,
+              produce: Callable[..., None] | None = None) -> None:
         # Before any stream of this reply opens, and after the previous reply's streams are closed.
         self._follow_default_devices()
         synthesized: queue.Queue = queue.Queue(maxsize=1)
         threading.Thread(
-            target=self._synthesize_ahead, args=(sentences, synthesized, cancel), daemon=True,
+            target=produce or self._synthesize_ahead, args=(sentences, synthesized, cancel), daemon=True,
         ).start()
         detector, input_stream = self._start_barge_in(allow_refresh=True)
         self._playback_stats = PlaybackStats()
@@ -213,6 +222,28 @@ class Speaker:
                 return self._start_barge_in(allow_refresh=False)
             self._log(f"[speaker] barge-in unavailable: {error!r}")
             return None, None
+
+    def _pass_ahead(self, audio: Iterator[tuple[np.ndarray, int]], synthesized: queue.Queue,
+                    cancel: threading.Event) -> None:
+        """Queue audio that needs no synthesis, piece by piece, as it arrives."""
+        try:
+            for item in audio:
+                if not self._put_unless_cancelled(synthesized, item, cancel):
+                    return
+        except Exception as error:
+            self._log(f"[speaker] audio failed: {error!r}")
+        finally:
+            self._put_unless_cancelled(synthesized, None, cancel)
+
+    @staticmethod
+    def _put_unless_cancelled(synthesized: queue.Queue, item: Any, cancel: threading.Event) -> bool:
+        while not cancel.is_set():
+            try:
+                synthesized.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                continue
+        return False
 
     def _synthesize_ahead(self, sentences: Iterator[str], synthesized: queue.Queue, cancel: threading.Event) -> None:
         """Synthesise the first sentence alone for a fast start, then pairs for natural prosody."""
